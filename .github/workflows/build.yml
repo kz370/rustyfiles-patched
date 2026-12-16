@@ -1,0 +1,43 @@
+name: patched-build
+on:
+  schedule: [{ cron: "0 5 * * *" }]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - id: v
+        shell: pwsh
+        run: |
+          $tag = gh api repos/gelenmedya/rustyfiles/releases --jq '.[0].tag_name'
+          gh release view $tag -R $env:GITHUB_REPOSITORY *> $null
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "new=$($LASTEXITCODE -ne 0)" >> $env:GITHUB_OUTPUT
+          exit 0
+      - if: steps.v.outputs.new == 'True'
+        uses: actions/checkout@v4
+        with:
+          repository: gelenmedya/rustyfiles
+          ref: ${{ steps.v.outputs.tag }}
+      - if: steps.v.outputs.new == 'True'
+        shell: pwsh
+        run: |
+          $f = "crates/rf-app/src/folder_view/prop_cols.rs"
+          $old = " && !rf_win::localized::is_network(p)"
+          $text = Get-Content $f -Raw
+          if (-not $text.Contains($old)) { throw "Code changed, update the patch" }
+          Set-Content $f $text.Replace($old, "") -NoNewline
+
+          rustup update stable
+          cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+
+          New-Item out -ItemType Directory
+          $r = "target/release"
+          Copy-Item "$r/rustyfiles.exe", "$r/directlook.exe", "$r/rustyfiles_dialog.dll", "$r/rustyfiles-shellguard.exe", "scripts/install.ps1" out
+          Compress-Archive out/* rustyfiles-patched.zip
+          gh release create "${{ steps.v.outputs.tag }}" rustyfiles-patched.zip -R $env:GITHUB_REPOSITORY
