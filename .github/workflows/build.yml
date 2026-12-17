@@ -9,6 +9,8 @@ jobs:
     runs-on: windows-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - id: v
         shell: pwsh
@@ -24,12 +26,75 @@ jobs:
           repository: gelenmedya/rustyfiles
           ref: ${{ steps.v.outputs.tag }}
       - if: steps.v.outputs.new == 'True'
+        run: rustup update stable
+      - if: steps.v.outputs.new == 'True'
+        uses: Swatinem/rust-cache@v2
+      - if: steps.v.outputs.new == 'True'
         shell: pwsh
         run: |
+          # Adds network known folders to the Recycle Bin settings window
+          $helpers = @'
+          const KNOWN_KEYS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\KnownFolder";
+
+          fn bin_key(id: &str) -> String {
+              let known = format!(r"{KNOWN_KEYS}\{id}");
+              if CURRENT_USER.open(&known).is_ok() { known } else { format!(r"{VOLUME_KEYS}\{id}") }
+          }
+
+          fn known_folder_path(id: &str) -> Option<std::path::PathBuf> {
+              use windows::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
+              let guid = windows::core::GUID::try_from(id.trim_matches(['{', '}'])).ok()?;
+              unsafe {
+                  let p = SHGetKnownFolderPath(&guid, KF_FLAG_DONT_VERIFY, None).ok()?;
+                  let s = p.to_string().ok();
+                  windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+                  s.map(std::path::PathBuf::from)
+              }
+          }
+
+          fn total_mb(path: &std::path::Path) -> u64 {
+              use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+              let w = wide(path);
+              let mut total = 0u64;
+              let ok = unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), None, Some(&mut total), None) }.is_ok();
+              if ok { total / (1024 * 1024) } else { 0 }
+          }
+
+          fn network_folders() -> Vec<(String, String, u64)> {
+              let Ok(root) = CURRENT_USER.open(KNOWN_KEYS) else { return Vec::new() };
+              let Ok(keys) = root.keys() else { return Vec::new() };
+              keys.filter_map(|id| {
+                  if !is_guid_in_braces(&id) {
+                      return None;
+                  }
+                  let path = known_folder_path(&id)?;
+                  if !crate::localized::is_network(&path) {
+                      return None;
+                  }
+                  let mb = total_mb(&path);
+                  Some((id, path.display().to_string(), mb))
+              })
+              .collect()
+          }
+
+          fn volumes() -> Vec<(String, String, u64)> {
+              drive_volumes().into_iter().chain(network_folders()).collect()
+          }
+
+          fn drive_volumes() -> Vec<(String, String, u64)> {
+          '@
+
+          $cols = "crates/rf-app/src/folder_view/prop_cols.rs"
+          $ops = "crates/rf-app/src/ops.rs"
+          $bin = "crates/rf-win/src/recycle.rs"
+          $set = "crates/rf-win/src/recycle_settings.rs"
           $patches = @(
-            @("crates/rf-app/src/folder_view/prop_cols.rs", " && !rf_win::localized::is_network(p)", ""),
-            @("crates/rf-app/src/ops.rs", " || rf_win::localized::is_network(&paths[0])", ""),
-            @("crates/rf-win/src/recycle.rs", "if dirs.is_empty() && !complete {", "if true {")
+            @($cols, " && !rf_win::localized::is_network(p)", ""),
+            @($ops, " || rf_win::localized::is_network(&paths[0])", ""),
+            @($bin, "if dirs.is_empty() && !complete {", "if true {"),
+            @($set, "fn volumes() -> Vec<(String, String, u64)> {", $helpers),
+            @($set, 'match CURRENT_USER.open(format!(r"{VOLUME_KEYS}\{id}")) {', "match CURRENT_USER.open(bin_key(id)) {"),
+            @($set, 'CURRENT_USER.create(format!(r"{VOLUME_KEYS}\{}", v.id))?', "CURRENT_USER.create(bin_key(&v.id))?")
           )
           foreach ($p in $patches) {
             $f, $old, $new = $p
@@ -38,7 +103,6 @@ jobs:
             Set-Content $f $text.Replace($old, $new) -NoNewline
           }
 
-          rustup update stable
           cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard
           if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 
