@@ -15,7 +15,13 @@ jobs:
       - id: v
         shell: pwsh
         run: |
-          $tag = gh api repos/gelenmedya/rustyfiles/releases --jq '.[0].tag_name'
+          $tag = ""
+          foreach ($i in 1..5) {
+            $tag = gh api repos/gelenmedya/rustyfiles/releases --jq '.[0].tag_name'
+            if ($LASTEXITCODE -eq 0 -and $tag) { break }
+            Start-Sleep -Seconds (10 * $i)
+          }
+          if (-not $tag) { throw "Could not get the latest upstream tag" }
           gh release view $tag -R $env:GITHUB_REPOSITORY *> $null
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "new=$($LASTEXITCODE -ne 0)" >> $env:GITHUB_OUTPUT
@@ -32,7 +38,8 @@ jobs:
       - if: steps.v.outputs.new == 'True'
         shell: pwsh
         run: |
-          # Adds network known folders to the Recycle Bin settings window
+          # Adds network known folders to the Recycle Bin settings window,
+          # and lists the drives in drive-letter order
           $helpers = @'
           const KNOWN_KEYS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\KnownFolder";
 
@@ -78,7 +85,9 @@ jobs:
           }
 
           fn volumes() -> Vec<(String, String, u64)> {
-              drive_volumes().into_iter().chain(network_folders()).collect()
+              let mut drives = drive_volumes();
+              drives.sort_by_key(|v| v.1.to_uppercase());
+              drives.into_iter().chain(network_folders()).collect()
           }
 
           fn drive_volumes() -> Vec<(String, String, u64)> {
@@ -110,4 +119,27 @@ jobs:
           $r = "target/release"
           Copy-Item "$r/rustyfiles.exe", "$r/directlook.exe", "$r/rustyfiles_dialog.dll", "$r/rustyfiles-shellguard.exe", "scripts/install.ps1" out
           Compress-Archive out/* rustyfiles-patched.zip
-          gh release create "${{ steps.v.outputs.tag }}" rustyfiles-patched.zip -R $env:GITHUB_REPOSITORY
+      # Keep the build even if the release step fails
+      - if: steps.v.outputs.new == 'True'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustyfiles-patched
+          path: rustyfiles-patched.zip
+      - if: steps.v.outputs.new == 'True'
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.v.outputs.tag }}"
+          $repo = $env:GITHUB_REPOSITORY
+          $ok = $false
+          foreach ($i in 1..5) {
+            gh release view $tag -R $repo *> $null
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload $tag rustyfiles-patched.zip --clobber -R $repo
+            } else {
+              gh release create $tag rustyfiles-patched.zip -R $repo --title $tag --notes "Patched build of upstream $tag"
+            }
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Host "Attempt $i failed, retrying..."
+            Start-Sleep -Seconds (15 * $i)
+          }
+          if (-not $ok) { throw "Release failed after 5 attempts. The build is saved as the 'rustyfiles-patched' artifact on this run." }
