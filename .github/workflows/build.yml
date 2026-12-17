@@ -26,11 +26,16 @@ jobs:
       - if: steps.v.outputs.new == 'True'
         shell: pwsh
         run: |
-          $f = "crates/rf-app/src/folder_view/prop_cols.rs"
-          $old = " && !rf_win::localized::is_network(p)"
-          $text = Get-Content $f -Raw
-          if (-not $text.Contains($old)) { throw "Code changed, update the patch" }
-          Set-Content $f $text.Replace($old, "") -NoNewline
+          $patches = @(
+            @("crates/rf-app/src/folder_view/prop_cols.rs", " && !rf_win::localized::is_network(p)"),
+            @("crates/rf-app/src/ops.rs", " || rf_win::localized::is_network(&paths[0])")
+          )
+          foreach ($p in $patches) {
+            $f, $old = $p
+            $text = Get-Content $f -Raw
+            if (-not $text.Contains($old)) { throw "Code changed in $f, update the patch" }
+            Set-Content $f $text.Replace($old, "") -NoNewline
+          }
 
           rustup update stable
           cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard
