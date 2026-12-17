@@ -27,14 +27,15 @@ jobs:
         shell: pwsh
         run: |
           $patches = @(
-            @("crates/rf-app/src/folder_view/prop_cols.rs", " && !rf_win::localized::is_network(p)"),
-            @("crates/rf-app/src/ops.rs", " || rf_win::localized::is_network(&paths[0])")
+            @("crates/rf-app/src/folder_view/prop_cols.rs", " && !rf_win::localized::is_network(p)", ""),
+            @("crates/rf-app/src/ops.rs", " || rf_win::localized::is_network(&paths[0])", ""),
+            @("crates/rf-win/src/recycle.rs", "if dirs.is_empty() && !complete {", "if true {")
           )
           foreach ($p in $patches) {
-            $f, $old = $p
+            $f, $old, $new = $p
             $text = Get-Content $f -Raw
             if (-not $text.Contains($old)) { throw "Code changed in $f, update the patch" }
-            Set-Content $f $text.Replace($old, "") -NoNewline
+            Set-Content $f $text.Replace($old, $new) -NoNewline
           }
 
           rustup update stable
