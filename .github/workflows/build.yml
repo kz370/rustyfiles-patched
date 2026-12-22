@@ -15,7 +15,7 @@ jobs:
       - id: v
         shell: pwsh
         run: |
-          $tag = gh api repos/gelenmedya/rustyfiles/releases --jq '.[0].tag_name'
+          $tag = gh api repos/gelenmedya/rustyfiles/releases --jq '[.[] | select(.draft == false and .prerelease == false and (.tag_name | test("-") | not))][0].tag_name'
           gh release view $tag -R $env:GITHUB_REPOSITORY *> $null
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "new=$($LASTEXITCODE -ne 0)" >> $env:GITHUB_OUTPUT
@@ -111,5 +111,6 @@ jobs:
           New-Item out -ItemType Directory
           $r = "target/release"
           Copy-Item "$r/rustyfiles.exe", "$r/directlook.exe", "$r/rustyfiles_dialog.dll", "$r/rustyfiles-shellguard.exe", "scripts/install.ps1" out
+          Set-Content out/install.bat -Encoding ascii -Value "@echo off", 'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1"', "pause"
           Compress-Archive out/* rustyfiles-patched.zip
           gh release create "${{ steps.v.outputs.tag }}" rustyfiles-patched.zip -R $env:GITHUB_REPOSITORY
