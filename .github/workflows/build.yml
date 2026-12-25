@@ -108,51 +108,58 @@ jobs:
               let buf = image::RgbaImage::from_raw(b.width, b.height, b.data)?;
               Some(std::sync::Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
           }
+          // Shift+click opens the list in manage mode: hidden editors too, each row with its eye button
           fn pick_editor(dir: PathBuf, ide: String, window: &mut Window, cx: &mut App) {
-              let at = window.mouse_position();
-              let handle = window.window_handle();
-              // Shift+click on Open brings the hidden editors back
-              if window.modifiers().shift && let Some(f) = hidden_editors_file() {
-                  let _ = std::fs::remove_file(f);
-              }
+              let (at, manage, handle) = (window.mouse_position(), window.modifiers().shift, window.window_handle());
+              editor_menu(dir, ide, manage, at, handle, cx);
+          }
+
+          fn editor_menu(dir: PathBuf, ide: String, manage: bool, at: Point<Pixels>, handle: AnyWindowHandle, cx: &mut App) {
               cx.spawn(async move |cx| {
+                  let custom = ide.clone();
                   let list = cx.background_executor().spawn(async move {
                       let found = rf_win::editors::installed();
                       let mut list: Vec<(String, String)> = found.iter().map(|e| (e.name.to_string(), e.exe.to_string_lossy().into_owned())).collect();
                       // the editor picked by hand in Settings, when it is not one of the detected ones
-                      if !ide.is_empty() && !list.iter().any(|(_, exe)| exe.eq_ignore_ascii_case(&ide)) {
-                          let name = Path::new(&ide).file_stem().map_or_else(|| ide.clone(), |n| n.to_string_lossy().into_owned());
-                          list.insert(0, (name, ide.clone()));
+                      if !custom.is_empty() && !list.iter().any(|(_, exe)| exe.eq_ignore_ascii_case(&custom)) {
+                          let name = Path::new(&custom).file_stem().map_or_else(|| custom.clone(), |n| n.to_string_lossy().into_owned());
+                          list.insert(0, (name, custom.clone()));
                       }
                       // nothing found: `code` on the PATH, as the button did before
                       if list.is_empty() {
                           list.push(("VS Code".to_string(), String::new()));
                       }
                       let hidden = hidden_editors();
-                      list.retain(|(_, exe)| !hidden.iter().any(|h| h == exe));
-                      let list: Vec<_> = list.into_iter().map(|(name, exe)| (editor_icon(&exe), name, exe)).collect();
+                      let list: Vec<_> = list
+                          .into_iter()
+                          .map(|(name, exe)| {
+                              let off = hidden.iter().any(|h| h == &exe);
+                              (editor_icon(&exe), name, exe, off)
+                          })
+                          .filter(|(_, _, _, off)| manage || !off)
+                          .collect();
                       list
                   })
                   .await;
                   let _ = handle.update(cx, |_, window, cx| {
                       let items = list
                           .into_iter()
-                          .map(|(image, name, exe)| {
-                              let dir = dir.clone();
+                          .map(|(image, name, exe, off)| {
                               let icon = image.map_or(crate::fluent_menu::MenuIcon::Lucide(L::Code), crate::fluent_menu::MenuIcon::Image);
-                              let tip = format!("Hide {name}");
-                              let hide = exe.clone();
-                              crate::fluent_menu::Item::action(name.clone(), icon, move |window, cx| {
-                                  confirm_editor(name.clone(), exe.clone(), dir.clone(), window, cx)
-                              })
-                              .side(L::EyeOff, tip, false, move |_, _| {
-                                  let mut hidden = hidden_editors();
-                                  hidden.push(hide.clone());
-                                  if let Some(f) = hidden_editors_file() {
-                                      if let Err(e) = std::fs::write(f, hidden.join("\n")) {
-                                          log::warn!("hide editor: {e}");
-                                      }
-                                  }
+                              let label = if off { format!("{name} (hidden)") } else { name.clone() };
+                              let tip = if off { format!("Show {name}") } else { format!("Hide {name}") };
+                              let toggled = exe.clone();
+                              let (dir_open, dir_again, ide_again) = (dir.clone(), dir.clone(), ide.clone());
+                              let item = crate::fluent_menu::Item::action(label, icon, move |window, cx| {
+                                  confirm_editor(name.clone(), exe.clone(), dir_open.clone(), window, cx)
+                              });
+                              if !manage {
+                                  return item;
+                              }
+                              item.side(if off { L::Eye } else { L::EyeOff }, tip, false, move |_, cx| {
+                                  set_editor_hidden(&toggled, !off);
+                                  // open the list again, so several can be changed in a row
+                                  editor_menu(dir_again.clone(), ide_again.clone(), true, at, handle, cx);
                               })
                           })
                           .collect();
@@ -160,6 +167,18 @@ jobs:
                   });
               })
               .detach();
+          }
+
+          fn set_editor_hidden(exe: &str, hide: bool) {
+              let Some(file) = hidden_editors_file() else { return };
+              let mut hidden = hidden_editors();
+              hidden.retain(|h| h != exe);
+              if hide {
+                  hidden.push(exe.to_string());
+              }
+              if let Err(e) = std::fs::write(file, hidden.join("\n")) {
+                  log::warn!("hide editor: {e}");
+              }
           }
 
           fn confirm_editor(name: String, exe: String, dir: PathBuf, window: &mut Window, cx: &mut App) {
