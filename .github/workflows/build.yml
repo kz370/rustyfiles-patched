@@ -18,7 +18,7 @@ jobs:
           $tag = gh api repos/gelenmedya/rustyfiles/releases --jq '[.[] | select(.draft == false and .prerelease == false and (.tag_name | test("-") | not))][0].tag_name'
           gh release view $tag -R $env:GITHUB_REPOSITORY *> $null
           "tag=$tag" >> $env:GITHUB_OUTPUT
-          "new=$($LASTEXITCODE -ne 0)" >> $env:GITHUB_OUTPUT
+          "new=$($LASTEXITCODE -ne 0 -or $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch')" >> $env:GITHUB_OUTPUT
           exit 0
       - if: steps.v.outputs.new == 'True'
         uses: actions/checkout@v4
@@ -86,11 +86,63 @@ jobs:
           fn drive_volumes() -> Vec<(String, String, u64)> {
           '@
 
+          # Open button: pick an editor from a list, then confirm
+          $pick = @'
+          // Open button: list the installed editors, then confirm before launching
+          fn pick_editor(dir: PathBuf, ide: String, window: &mut Window, cx: &mut App) {
+              let at = window.mouse_position();
+              let handle = window.window_handle();
+              cx.spawn(async move |cx| {
+                  let found = cx.background_executor().spawn(async { rf_win::editors::installed() }).await;
+                  let _ = handle.update(cx, |_, window, cx| {
+                      let mut list: Vec<(String, String)> = found.iter().map(|e| (e.name.to_string(), e.exe.to_string_lossy().into_owned())).collect();
+                      // the editor picked by hand in Settings, when it is not one of the detected ones
+                      if !ide.is_empty() && !list.iter().any(|(_, exe)| exe.eq_ignore_ascii_case(&ide)) {
+                          let name = Path::new(&ide).file_stem().map_or_else(|| ide.clone(), |n| n.to_string_lossy().into_owned());
+                          list.insert(0, (name, ide.clone()));
+                      }
+                      // nothing found: `code` on the PATH, as the button did before
+                      if list.is_empty() {
+                          list.push(("VS Code".to_string(), String::new()));
+                      }
+                      let items = list
+                          .into_iter()
+                          .map(|(name, exe)| {
+                              let dir = dir.clone();
+                              crate::fluent_menu::Item::action(name.clone(), crate::fluent_menu::MenuIcon::Lucide(L::Code), move |window, cx| {
+                                  confirm_editor(name.clone(), exe.clone(), dir.clone(), window, cx)
+                              })
+                          })
+                          .collect();
+                      crate::fluent_menu::show(crate::fluent_menu::Menu { quick: Vec::new(), items }, at, window, cx);
+                  });
+              })
+              .detach();
+          }
+
+          fn confirm_editor(name: String, exe: String, dir: PathBuf, window: &mut Window, cx: &mut App) {
+              let buttons = vec![("Open".into(), crate::prompt::Kind::Primary), ("Cancel".into(), crate::prompt::Kind::Normal)];
+              // the last argument makes Cancel (index 1) the default, so a stray Enter opens nothing
+              let answer = crate::prompt::pick_rich_with_default(format!("Open in {name}?"), dir.display().to_string(), None, buttons, 1, window, cx);
+              cx.spawn(async move |_| {
+                  if let Ok(0) = answer.await {
+                      open_in_ide(dir, exe);
+                  }
+              })
+              .detach();
+          }
+
+          pub fn open_in_ide(dir: PathBuf, ide: String) {
+          '@
+
           $cols = "crates/rf-app/src/folder_view/prop_cols.rs"
           $ops = "crates/rf-app/src/ops.rs"
           $bin = "crates/rf-win/src/recycle.rs"
           $set = "crates/rf-win/src/recycle_settings.rs"
+          $ws = "crates/rf-app/src/workspace.rs"
           $patches = @(
+            @($ws, ".on_click(move |_, _, _| open_in_ide(dir.clone(), ide.clone()))", ".on_click(move |_, window, cx| pick_editor(dir.clone(), ide.clone(), window, cx))"),
+            @($ws, "pub fn open_in_ide(dir: PathBuf, ide: String) {", $pick),
             @($cols, " && !rf_win::localized::is_network(p)", ""),
             @($ops, " || rf_win::localized::is_network(&paths[0])", ""),
             @($bin, "if dirs.is_empty() && !complete {", "if true {"),
@@ -113,4 +165,11 @@ jobs:
           Copy-Item "$r/rustyfiles.exe", "$r/directlook.exe", "$r/rustyfiles_dialog.dll", "$r/rustyfiles-shellguard.exe", "scripts/install.ps1" out
           Set-Content out/install.bat -Encoding ascii -Value "@echo off", 'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1"', "pause"
           Compress-Archive out/* rustyfiles-patched.zip
-          gh release create "${{ steps.v.outputs.tag }}" rustyfiles-patched.zip -R $env:GITHUB_REPOSITORY
+          $tag = "${{ steps.v.outputs.tag }}"
+          gh release view $tag -R $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag rustyfiles-patched.zip --clobber -R $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $tag rustyfiles-patched.zip -R $env:GITHUB_REPOSITORY
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Release failed" }
