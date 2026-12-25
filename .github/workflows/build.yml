@@ -135,12 +135,27 @@ jobs:
           pub fn open_in_ide(dir: PathBuf, ide: String) {
           '@
 
+          # Status bar menus open above the bar, not over the taskbar
+          $place = @'
+          let mut area = window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds());
+                  // a menu opened from the status bar (32 px high) stays above that bar and inside the window
+                  let view_h = window.viewport_size().height;
+                  if pos.y >= view_h - px(32.) && pos.y <= view_h {
+                      let win = window.bounds();
+                      // layout keeps 8 px (EDGE) free at the bottom, so this leaves 4 px above the bar
+                      area.size.height = win.origin.y + view_h - px(28.) - area.origin.y;
+                      area.size.width = (area.origin.x + area.size.width).min(win.origin.x + win.size.width) - area.origin.x;
+                  }
+          '@
+
           $cols = "crates/rf-app/src/folder_view/prop_cols.rs"
           $ops = "crates/rf-app/src/ops.rs"
           $bin = "crates/rf-win/src/recycle.rs"
           $set = "crates/rf-win/src/recycle_settings.rs"
           $ws = "crates/rf-app/src/workspace.rs"
+          $menu = "crates/rf-app/src/fluent_menu.rs"
           $patches = @(
+            @($menu, "let area = window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds());", $place),
             @($ws, ".on_click(move |_, _, _| open_in_ide(dir.clone(), ide.clone()))", ".on_click(move |_, window, cx| pick_editor(dir.clone(), ide.clone(), window, cx))"),
             @($ws, "pub fn open_in_ide(dir: PathBuf, ide: String) {", $pick),
             @($cols, " && !rf_win::localized::is_network(p)", ""),
