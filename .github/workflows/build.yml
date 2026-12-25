@@ -146,7 +146,8 @@ jobs:
                           .into_iter()
                           .map(|(image, name, exe, off)| {
                               let icon = image.map_or(crate::fluent_menu::MenuIcon::Lucide(L::Code), crate::fluent_menu::MenuIcon::Image);
-                              let label = if off { format!("{name} (hidden)") } else { name.clone() };
+                              let folder = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
+                              let label = format!("Open {folder} with {name}{}", if off { " (hidden)" } else { "" });
                               let tip = if off { format!("Show {name}") } else { format!("Hide {name}") };
                               let toggled = exe.clone();
                               let (dir_open, dir_again, ide_again) = (dir.clone(), dir.clone(), ide.clone());
@@ -163,7 +164,7 @@ jobs:
                               })
                           })
                           .collect();
-                      crate::fluent_menu::show(crate::fluent_menu::Menu { quick: Vec::new(), items }, at, window, cx);
+                      crate::fluent_menu::show_wide(crate::fluent_menu::Menu { quick: Vec::new(), items }, at, 360., window, cx);
                   });
               })
               .detach();
@@ -184,7 +185,9 @@ jobs:
           fn confirm_editor(name: String, exe: String, dir: PathBuf, window: &mut Window, cx: &mut App) {
               let buttons = vec![("Open".into(), crate::prompt::Kind::Primary), ("Cancel".into(), crate::prompt::Kind::Normal)];
               // the last argument makes Cancel (index 1) the default, so a stray Enter opens nothing
-              let answer = crate::prompt::pick_rich_with_default(format!("Open in {name}?"), dir.display().to_string(), None, buttons, 1, window, cx);
+              // the folder's own name; a drive's root has none, so its path is shown
+              let folder = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
+              let answer = crate::prompt::pick_rich_with_default(format!("Open {folder} with {name}?"), dir.display().to_string(), None, buttons, 1, window, cx);
               cx.spawn(async move |_| {
                   if let Ok(0) = answer.await {
                       open_in_ide(dir, exe);
