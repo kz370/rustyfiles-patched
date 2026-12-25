@@ -111,8 +111,12 @@ jobs:
           fn pick_editor(dir: PathBuf, ide: String, window: &mut Window, cx: &mut App) {
               let at = window.mouse_position();
               let handle = window.window_handle();
+              // Shift+click on Open brings the hidden editors back
+              if window.modifiers().shift && let Some(f) = hidden_editors_file() {
+                  let _ = std::fs::remove_file(f);
+              }
               cx.spawn(async move |cx| {
-                  let (list, hidden_count) = cx.background_executor().spawn(async move {
+                  let list = cx.background_executor().spawn(async move {
                       let found = rf_win::editors::installed();
                       let mut list: Vec<(String, String)> = found.iter().map(|e| (e.name.to_string(), e.exe.to_string_lossy().into_owned())).collect();
                       // the editor picked by hand in Settings, when it is not one of the detected ones
@@ -125,15 +129,13 @@ jobs:
                           list.push(("VS Code".to_string(), String::new()));
                       }
                       let hidden = hidden_editors();
-                      let total = list.len();
                       list.retain(|(_, exe)| !hidden.iter().any(|h| h == exe));
-                      let hidden_count = total - list.len();
                       let list: Vec<_> = list.into_iter().map(|(name, exe)| (editor_icon(&exe), name, exe)).collect();
-                      (list, hidden_count)
+                      list
                   })
                   .await;
                   let _ = handle.update(cx, |_, window, cx| {
-                      let mut items: Vec<crate::fluent_menu::Item> = list
+                      let items = list
                           .into_iter()
                           .map(|(image, name, exe)| {
                               let dir = dir.clone();
@@ -154,13 +156,6 @@ jobs:
                               })
                           })
                           .collect();
-                      if hidden_count > 0 {
-                          items.push(crate::fluent_menu::Item::action(format!("Show hidden editors ({hidden_count})"), crate::fluent_menu::MenuIcon::Lucide(L::Eye), |_, _| {
-                              if let Some(f) = hidden_editors_file() {
-                                  let _ = std::fs::remove_file(f);
-                              }
-                          }));
-                      }
                       crate::fluent_menu::show(crate::fluent_menu::Menu { quick: Vec::new(), items }, at, window, cx);
                   });
               })
