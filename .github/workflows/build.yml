@@ -142,11 +142,14 @@ jobs:
                   })
                   .await;
                   let _ = handle.update(cx, |_, window, cx| {
+                      // as wide as the longest line needs (about 8 px a letter, plus the icons and the padding)
+                      let longest = list.iter().map(|(_, name, _, off)| name.chars().count() + if *off { 9 } else { 0 }).max().unwrap_or(0);
+                      let width = (((short_folder(&dir).chars().count() + longest + 11) * 8 + 90) as f32).clamp(220., 640.);
                       let items = list
                           .into_iter()
                           .map(|(image, name, exe, off)| {
                               let icon = image.map_or(crate::fluent_menu::MenuIcon::Lucide(L::Code), crate::fluent_menu::MenuIcon::Image);
-                              let folder = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
+                              let folder = short_folder(&dir);
                               let label = format!("Open {folder} with {name}{}", if off { " (hidden)" } else { "" });
                               let tip = if off { format!("Show {name}") } else { format!("Hide {name}") };
                               let toggled = exe.clone();
@@ -164,12 +167,23 @@ jobs:
                               })
                           })
                           .collect();
-                      crate::fluent_menu::show_wide(crate::fluent_menu::Menu { quick: Vec::new(), items }, at, 360., window, cx);
+                      crate::fluent_menu::show_wide(crate::fluent_menu::Menu { quick: Vec::new(), items }, at, width, window, cx);
                   });
               })
               .detach();
           }
 
+          // the folder's name alone (a drive: "D:"); a long one loses its middle, so the editor's name is never cut off
+          fn short_folder(dir: &Path) -> String {
+              let name = dir.file_name().map_or_else(|| dir.display().to_string().trim_end_matches('\\').to_string(), |n| n.to_string_lossy().into_owned());
+              let chars: Vec<char> = name.chars().collect();
+              if chars.len() <= 40 {
+                  return name;
+              }
+              let (head, tail): (String, String) = (chars[..24].iter().collect(), chars[chars.len() - 15..].iter().collect());
+              format!("{head}\u{2026}{tail}")
+          }
+          
           fn set_editor_hidden(exe: &str, hide: bool) {
               let Some(file) = hidden_editors_file() else { return };
               let mut hidden = hidden_editors();
@@ -185,8 +199,7 @@ jobs:
           fn confirm_editor(name: String, exe: String, dir: PathBuf, window: &mut Window, cx: &mut App) {
               let buttons = vec![("Open".into(), crate::prompt::Kind::Primary), ("Cancel".into(), crate::prompt::Kind::Normal)];
               // the last argument makes Cancel (index 1) the default, so a stray Enter opens nothing
-              // the folder's own name; a drive's root has none, so its path is shown
-              let folder = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
+              let folder = short_folder(&dir);
               let answer = crate::prompt::pick_rich_with_default(format!("Open {folder} with {name}?"), dir.display().to_string(), None, buttons, 1, window, cx);
               cx.spawn(async move |_| {
                   if let Ok(0) = answer.await {
