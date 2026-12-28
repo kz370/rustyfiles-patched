@@ -216,6 +216,7 @@ jobs:
           $place = @'
           let mut area = window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds());
                   // a menu opened from the status bar (32 px high) stays above that bar and inside the window
+                  let pos = view.read(cx).pos;
                   let view_h = window.viewport_size().height;
                   if pos.y >= view_h - px(32.) && pos.y <= view_h {
                       let win = window.bounds();
